@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "instagram-remote",
+  "description": "Voice commands available to the Instagram DM page",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://www.instagram.com", "https://instagram.com"]
+  },
+  "local": false,
+  "permissions": [
+    "core:default",
+    "allow-transcribe-audio",
+    "allow-tts-speak",
+    "allow-tts-stop"
+  ]
+}
