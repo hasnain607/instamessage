@@ -63,6 +63,7 @@ pub fn asr_model_for_lang(lang: &str) -> &'static ModelFile {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

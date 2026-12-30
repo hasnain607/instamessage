@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[allow(dead_code)]
 mod models;
+mod transcribe;
 
 use std::sync::Mutex;
 
@@ -104,8 +104,11 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![transcribe::transcribe_audio])
         .setup(|app| {
             let _ = app.autolaunch().enable();
+            let model_dir = app.path().app_data_dir()?.join("models");
+            app.manage(transcribe::VoiceState::new(model_dir));
 
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
