@@ -9,6 +9,7 @@ Unofficial desktop client for Instagram DMs, built with Rust and [Tauri v2](http
 - Focused on DMs: the inbox, search, and profiles only. No feed, Explore, or Reels.
 - Stays logged in across restarts; only logging out ends the session
 - Closing the window hides it to the tray, so reopening is instant with no reload
+- Tray menu with **Reload** and **Zoom In / Zoom Out / Reset Zoom**
 - Starts hidden in the tray at login
 - Single instance, and Dock reopen on macOS
 - External links open in your default browser
@@ -24,6 +25,7 @@ Download the installer for your OS from [Releases](https://github.com/hasnain607
 
 ## Tray icon
 
+- The menu includes **Show / Hide**, **Reload**, and **Zoom In / Zoom Out / Reset Zoom**.
 - **Windows and macOS:** left click shows or hides the window, and right click opens the menu.
 - **Linux:** any click opens the menu, because the AppIndicator system does not send click events to apps. Use **Show / Hide** from the menu. On GNOME, install the AppIndicator extension to see the tray icon.
 
