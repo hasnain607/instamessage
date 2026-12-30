@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Mutex;
+
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
@@ -9,8 +11,11 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
 
 const INBOX_URL: &str = "https://www.instagram.com/direct/inbox/";
-/// Page zoom. Lower it to shrink the UI further, raise it to enlarge.
+/// Default page zoom. Lower it to shrink the UI further, raise it to enlarge.
 const ZOOM: f64 = 0.85;
+const MIN_ZOOM: f64 = 0.5;
+const MAX_ZOOM: f64 = 2.0;
+const ZOOM_STEP: f64 = 0.05;
 const ALLOWED_DOMAINS: [&str; 4] = [
     "instagram.com",
     "facebook.com",
@@ -26,6 +31,42 @@ fn is_allowed(url: &Url) -> bool {
     ALLOWED_DOMAINS
         .iter()
         .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
+struct ZoomState(Mutex<f64>);
+
+fn clamp_zoom(zoom: f64) -> f64 {
+    zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
+fn stepped_zoom(current: f64, delta: f64) -> f64 {
+    (clamp_zoom(current + delta) * 100.0).round() / 100.0
+}
+
+fn set_main_zoom(app: &AppHandle, zoom: f64) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_zoom(zoom);
+    }
+}
+
+fn change_zoom(app: &AppHandle, delta: f64) {
+    let state = app.state::<ZoomState>();
+    let mut zoom = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    *zoom = stepped_zoom(*zoom, delta);
+    set_main_zoom(app, *zoom);
+}
+
+fn reset_zoom(app: &AppHandle) {
+    let state = app.state::<ZoomState>();
+    let mut zoom = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    *zoom = ZOOM;
+    set_main_zoom(app, *zoom);
+}
+
+fn reload_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.reload();
+    }
 }
 
 fn show_main(app: &AppHandle) {
@@ -50,6 +91,7 @@ fn toggle_main(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(ZoomState(Mutex::new(ZOOM)))
         // must be registered first
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -87,8 +129,25 @@ fn main() {
             let _ = window.set_zoom(ZOOM);
 
             let toggle = MenuItem::with_id(app, "toggle", "Show / Hide", true, None::<&str>)?;
+            let reload = MenuItem::with_id(app, "reload", "Reload", true, None::<&str>)?;
+            let zoom_in = MenuItem::with_id(app, "zoom_in", "Zoom In", true, None::<&str>)?;
+            let zoom_out = MenuItem::with_id(app, "zoom_out", "Zoom Out", true, None::<&str>)?;
+            let zoom_reset =
+                MenuItem::with_id(app, "zoom_reset", "Reset Zoom", true, None::<&str>)?;
+            let separator = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &toggle,
+                    &reload,
+                    &zoom_in,
+                    &zoom_out,
+                    &zoom_reset,
+                    &separator,
+                    &quit,
+                ],
+            )?;
 
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
@@ -96,6 +155,10 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => toggle_main(app),
+                    "reload" => reload_main(app),
+                    "zoom_in" => change_zoom(app, ZOOM_STEP),
+                    "zoom_out" => change_zoom(app, -ZOOM_STEP),
+                    "zoom_reset" => reset_zoom(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -127,4 +190,24 @@ fn main() {
                 show_main(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_is_clamped_to_supported_range() {
+        assert_eq!(clamp_zoom(0.1), MIN_ZOOM);
+        assert_eq!(clamp_zoom(MAX_ZOOM + 1.0), MAX_ZOOM);
+        assert_eq!(clamp_zoom(1.0), 1.0);
+    }
+
+    #[test]
+    fn zoom_steps_are_rounded_and_clamped() {
+        assert_eq!(stepped_zoom(ZOOM, ZOOM_STEP), 0.9);
+        assert_eq!(stepped_zoom(ZOOM, -ZOOM_STEP), 0.8);
+        assert_eq!(stepped_zoom(MAX_ZOOM, ZOOM_STEP), MAX_ZOOM);
+        assert_eq!(stepped_zoom(MIN_ZOOM, -ZOOM_STEP), MIN_ZOOM);
+    }
 }
