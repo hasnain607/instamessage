@@ -127,7 +127,13 @@ fn main() {
             .title("Instagram DMs")
             .inner_size(1100.0, 750.0)
             .visible(!hidden)
-            .initialization_script(include_str!("inject.js"))
+            .initialization_script(concat!(
+                include_str!("inject.js"),
+                "\n",
+                include_str!("voice-core.js"),
+                "\n",
+                include_str!("voice.js")
+            ))
             .on_navigation(move |url| {
                 if is_allowed(url) {
                     true
