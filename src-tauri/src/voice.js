@@ -4,8 +4,11 @@
 
   const MAX_TEXT = 4000;
   const STYLE_ID = "im-voice-style";
+  const SVG_NS = "http://www.w3.org/2000/svg";
   const pendingRequests = new Map();
   let progressListenerPromise = null;
+  let active = null;
+  let speakSeq = 0;
 
   function invoke(cmd, args) {
     const tauri = globalThis.__TAURI__;
@@ -169,6 +172,11 @@
       textEl.dataset.done = "1";
       textEl.hidden = false;
       statusEl.hidden = true;
+      if (!panel.querySelector(".im-speak-btn")) {
+        panel.appendChild(
+          makeSpeakButton(() => textEl.textContent || "", "im-speak-btn")
+        );
+      }
     } catch (err) {
       statusEl.hidden = false;
       textEl.hidden = true;
@@ -226,6 +234,207 @@
     });
   }
 
+  function waitForVoices(synth, timeoutMs = 700) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (voices) => {
+        if (done) return;
+        done = true;
+        try {
+          synth.removeEventListener("voiceschanged", onChanged);
+        } catch (_err) {
+          // ignore listener cleanup failures
+        }
+        resolve(voices || []);
+      };
+      const onChanged = () => {
+        let voices = [];
+        try {
+          voices = synth.getVoices() || [];
+        } catch (_err) {
+          voices = [];
+        }
+        finish(voices);
+      };
+      let voices = [];
+      try {
+        voices = synth.getVoices() || [];
+      } catch (_err) {
+        voices = [];
+      }
+      if (voices.length > 0) {
+        finish(voices);
+        return;
+      }
+      try {
+        synth.addEventListener("voiceschanged", onChanged, { once: true });
+      } catch (_err) {
+        // ignore listener failures
+      }
+      setTimeout(() => {
+        let latest = [];
+        try {
+          latest = synth.getVoices() || [];
+        } catch (_err) {
+          latest = [];
+        }
+        finish(latest);
+      }, timeoutMs);
+    });
+  }
+
+  function clearSpeakingButton(button) {
+    if (!button) return;
+    button.classList.remove("im-speaking");
+    button.setAttribute("aria-pressed", "false");
+  }
+
+  function stopActive() {
+    speakSeq += 1;
+    if (!active) return;
+    const current = active;
+    active = null;
+    if (current.mode === "web") {
+      try {
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+      } catch (_err) {
+        // ignore cancel failures
+      }
+    } else if (current.mode === "native") {
+      try {
+        const pending = invoke("tts_stop");
+        if (pending && typeof pending.catch === "function") {
+          pending.catch(() => {});
+        }
+      } catch (_err) {
+        // ignore stop failures
+      }
+    }
+    clearSpeakingButton(current.button);
+  }
+
+  async function speakText(rawText, button) {
+    const text = String(rawText || "").trim();
+    if (!text) return;
+    if (active && active.button === button) {
+      stopActive();
+      return;
+    }
+    stopActive();
+
+    const token = ++speakSeq;
+    const state = { button, mode: "web", token };
+    active = state;
+    button.title = "Read aloud";
+    button.setAttribute("aria-label", "Read aloud");
+    button.classList.add("im-speaking");
+    button.setAttribute("aria-pressed", "true");
+
+    const synth = window.speechSynthesis;
+    const Utterance = window.SpeechSynthesisUtterance;
+    if (synth && typeof Utterance === "function") {
+      try {
+        const voices = await waitForVoices(synth);
+        if (token !== speakSeq || active !== state) return;
+        if (voices && voices.length > 0) {
+          const lang = globalThis.__imVoiceCore.detectLanguage(text);
+          const langTag = lang === "ur" ? "ur-PK" : lang === "hi" ? "hi-IN" : "en-US";
+          const matches = voices.filter((voice) =>
+            String(voice.lang || "")
+              .toLowerCase()
+              .replace("_", "-")
+              .startsWith(lang)
+          );
+          const voice =
+            matches.find((candidate) => candidate.default) ||
+            matches.find((candidate) => candidate.localService) ||
+            matches[0] ||
+            null;
+
+          const utterance = new Utterance(text);
+          utterance.lang = langTag;
+          if (voice) utterance.voice = voice;
+          const finish = () => {
+            if (token === speakSeq) stopActive();
+          };
+          utterance.onend = finish;
+          utterance.onerror = finish;
+          try {
+            synth.cancel();
+          } catch (_err) {
+            // ignore cancel failures
+          }
+          synth.speak(utterance);
+          return;
+        }
+      } catch (_err) {
+        if (token !== speakSeq || active !== state) return;
+      }
+    }
+
+    if (token !== speakSeq || active !== state) return;
+    state.mode = "native";
+    try {
+      await invoke("tts_speak", { text });
+      if (token === speakSeq) stopActive();
+    } catch (err) {
+      if (token === speakSeq) stopActive();
+      const message = err && err.message ? String(err.message) : String(err);
+      button.title = "Read aloud failed: " + message;
+      button.setAttribute("aria-label", button.title);
+    }
+  }
+
+  function createSpeakerIcon() {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute(
+      "d",
+      "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"
+    );
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function makeSpeakButton(getText, extraClass) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "im-tts-btn" + (extraClass ? " " + extraClass : "");
+    button.dataset.imUi = "1";
+    button.setAttribute("aria-label", "Read aloud");
+    button.setAttribute("title", "Read aloud");
+    button.setAttribute("aria-pressed", "false");
+    button.appendChild(createSpeakerIcon());
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      speakText(getText(), button);
+    });
+    return button;
+  }
+
+  function scanMessages() {
+    document.querySelectorAll("main div[dir='auto']").forEach((el) => {
+      if (el.dataset.imTts === "1") return;
+      if (el.closest("[data-im-ui]")) return;
+      if (el.closest("button, a, form, input, textarea")) return;
+      if (el.querySelector("div[dir='auto']")) return;
+      const text = (el.innerText || el.textContent || "").trim();
+      if (!text || text.length > MAX_TEXT) return;
+      if (/^\d{1,2}:\d{2}(\s?[AP]M)?$/i.test(text)) return;
+      el.dataset.imTts = "1";
+      el.classList.add("im-tts-host");
+      const button = makeSpeakButton(() =>
+        (el.innerText || el.textContent || "").trim()
+      );
+      el.appendChild(button);
+    });
+  }
+
   function injectStyles() {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement("style");
@@ -238,12 +447,20 @@
       ".im-transcript-panel{margin-top:4px;padding:6px 8px;border-radius:8px;background:rgba(128,128,128,.12);max-width:100%;white-space:pre-wrap;word-break:break-word}",
       ".im-transcript-status{opacity:.75}",
       ".im-transcript-text{white-space:pre-wrap;word-break:break-word}",
+      ".im-tts-host{position:relative}",
+      ".im-tts-btn{position:absolute;right:4px;inset-inline-end:4px;top:4px;width:22px;height:22px;border:0;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;opacity:0;cursor:pointer;z-index:2;padding:3px}",
+      ".im-tts-host:hover .im-tts-btn,.im-tts-btn:focus-visible{opacity:1}",
+      ".im-tts-btn svg{width:100%;height:100%;display:block}",
+      ".im-tts-btn.im-speaking{opacity:1;background:#2563eb}",
+      ".im-speak-btn{position:static;inset-inline-end:auto;width:22px;height:22px;margin-left:6px;padding:3px;opacity:1;background:rgba(128,128,128,.25);color:inherit;vertical-align:middle}",
+      ".im-speak-btn.im-speaking{background:#2563eb;color:#fff}",
     ].join("\n");
     (document.head || document.documentElement).appendChild(style);
   }
 
   function scan() {
     scanVoiceNotes();
+    scanMessages();
   }
 
   let scanQueued = false;
