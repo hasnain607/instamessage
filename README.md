@@ -10,6 +10,8 @@ Unofficial desktop client for Instagram DMs, built with Rust and [Tauri v2](http
 - Stays logged in across restarts; only logging out ends the session
 - Closing the window hides it to the tray, so reopening is instant with no reload
 - Tray menu with **Reload** and **Zoom In / Zoom Out / Reset Zoom**
+- Voice-note transcription with on-device TinyASR (English, Urdu, Hindi; models download on first use)
+- Read messages aloud with system voices (speaker button on messages and transcripts)
 - Starts hidden in the tray at login
 - Single instance, and Dock reopen on macOS
 - External links open in your default browser
@@ -29,6 +31,11 @@ Download the installer for your OS from [Releases](https://github.com/hasnain607
 - **Windows and macOS:** left click shows or hides the window, and right click opens the menu.
 - **Linux:** any click opens the menu, because the AppIndicator system does not send click events to apps. Use **Show / Hide** from the menu. On GNOME, install the AppIndicator extension to see the tray icon.
 
+## Voice features
+
+- **Transcribe:** click **Transcribe** under a voice note. The first run downloads ~38 MB of models (Silero VAD + TinyLID + English TinyASR); the Hindi/Urdu model (~32 MB) downloads only when needed. Audio is processed locally and not saved.
+- **Read aloud:** hover a message and click the speaker icon. Windows and macOS use the WebView's system voices. On Linux, install `speech-dispatcher` (`spd-say`) or `espeak-ng` if no voices are available. Urdu and Hindi voices depend on voices installed in your OS.
+
 ## Development
 
 Install the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS, then:
@@ -41,7 +48,8 @@ npm run tauri dev
 Project layout:
 
 - `src-tauri/src/main.rs`: window, tray, autostart, and navigation filtering
-- `src-tauri/src/inject.js`: route blocking and hidden UI elements
+- `src-tauri/src/inject.js`, `voice-core.js`, `voice.js`: injected page scripts (route blocking, voice helpers, transcription/read-aloud UI)
+- `src-tauri/src/models.rs`, `transcribe.rs`, `tts.rs`: TinyASR model cache, transcription, and native speech fallback
 - `src-tauri/tauri.conf.json`: app and bundle configuration
 
 Instagram changes its markup often, so hidden elements may reappear after an update. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to fix them.
