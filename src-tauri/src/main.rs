@@ -4,6 +4,7 @@ mod badge;
 mod models;
 mod transcribe;
 mod tts;
+mod unread;
 
 use std::sync::Mutex;
 
@@ -97,6 +98,7 @@ fn toggle_main(app: &AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(ZoomState(Mutex::new(ZOOM)))
+        .manage(unread::UnreadState(Mutex::new(0)))
         // must be registered first
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -109,7 +111,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             transcribe::transcribe_audio,
             tts::tts_speak,
-            tts::tts_stop
+            tts::tts_stop,
+            unread::set_unread_count
         ])
         .setup(|app| {
             let _ = app.autolaunch().enable();
