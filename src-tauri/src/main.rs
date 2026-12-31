@@ -136,7 +136,11 @@ fn main() {
                 "\n",
                 include_str!("voice-core.js"),
                 "\n",
-                include_str!("voice.js")
+                include_str!("voice.js"),
+                "\n",
+                include_str!("unread-core.js"),
+                "\n",
+                include_str!("unread.js")
             ))
             .on_navigation(move |url| {
                 if is_allowed(url) {
