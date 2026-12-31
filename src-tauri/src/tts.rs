@@ -172,6 +172,10 @@ fn speak_blocking(inner: &Arc<Mutex<TtsInner>>, text: &str) -> Result<(), String
         command.creation_flags(0x0800_0000);
     }
 
+    start_and_wait(inner, command)
+}
+
+fn start_and_wait(inner: &Arc<Mutex<TtsInner>>, mut command: Command) -> Result<(), String> {
     let child = command
         .spawn()
         .map_err(|e| format!("Failed to start speech engine: {e}"))?;
@@ -190,6 +194,10 @@ fn speak_blocking(inner: &Arc<Mutex<TtsInner>>, text: &str) -> Result<(), String
         id
     };
 
+    wait_for_child(inner, id)
+}
+
+fn wait_for_child(inner: &Arc<Mutex<TtsInner>>, id: u64) -> Result<(), String> {
     loop {
         std::thread::sleep(POLL_INTERVAL);
         let mut guard = inner
@@ -197,9 +205,12 @@ fn speak_blocking(inner: &Arc<Mutex<TtsInner>>, text: &str) -> Result<(), String
             .map_err(|_| "Speech state is unavailable.".to_string())?;
         match guard.current.as_mut() {
             Some((current_id, child)) if *current_id == id => match child.try_wait() {
-                Ok(Some(_)) => {
+                Ok(Some(status)) => {
                     guard.current = None;
-                    return Ok(());
+                    if status.success() {
+                        return Ok(());
+                    }
+                    return Err(format!("Speech engine failed ({status})"));
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -281,5 +292,25 @@ mod tests {
 
         let err = plan_linux("hi", "en", &|_| false).unwrap_err();
         assert!(err.contains("speech-dispatcher"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_zero_engine_exit_is_reported_as_error() {
+        let state = TtsState::default();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 7"]);
+        let err = start_and_wait(&state.inner, command).unwrap_err();
+        assert!(err.contains("Speech engine failed"), "{err}");
+        assert!(err.contains('7'), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zero_engine_exit_is_ok() {
+        let state = TtsState::default();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        assert!(start_and_wait(&state.inner, command).is_ok());
     }
 }
