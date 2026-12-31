@@ -168,7 +168,7 @@ fn main() {
                 ],
             )?;
 
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -188,7 +188,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        toggle_main(tray.app_handle());
+                        show_main(tray.app_handle());
                     }
                 })
                 .build(app)?;
