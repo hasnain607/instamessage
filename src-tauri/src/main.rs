@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod models;
+mod transcribe;
+mod tts;
+
 use std::sync::Mutex;
 
 use tauri::{
@@ -101,8 +105,16 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            transcribe::transcribe_audio,
+            tts::tts_speak,
+            tts::tts_stop
+        ])
         .setup(|app| {
             let _ = app.autolaunch().enable();
+            let model_dir = app.path().app_data_dir()?.join("models");
+            app.manage(transcribe::VoiceState::new(model_dir));
+            app.manage(tts::TtsState::default());
 
             let hidden = std::env::args().any(|a| a == "--hidden");
             let handle = app.handle().clone();
@@ -115,7 +127,13 @@ fn main() {
             .title("Instagram DMs")
             .inner_size(1100.0, 750.0)
             .visible(!hidden)
-            .initialization_script(include_str!("inject.js"))
+            .initialization_script(concat!(
+                include_str!("inject.js"),
+                "\n",
+                include_str!("voice-core.js"),
+                "\n",
+                include_str!("voice.js")
+            ))
             .on_navigation(move |url| {
                 if is_allowed(url) {
                     true

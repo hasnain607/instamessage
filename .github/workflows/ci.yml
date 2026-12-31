@@ -26,3 +26,6 @@ jobs:
 
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: node --test src-tauri/src/voice-core.test.mjs
+      - run: node --check src-tauri/src/voice.js
