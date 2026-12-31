@@ -77,9 +77,30 @@ fn reload_main(app: &AppHandle) {
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        let was_hidden = !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        // On X11 the first focus request can land before the window is mapped.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        if was_hidden {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.set_focus();
+                    }
+                });
+            });
+        }
     }
 }
 
