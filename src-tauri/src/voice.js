@@ -10,6 +10,154 @@
   let active = null;
   let speakSeq = 0;
 
+  const WAVEFORM_SELECTOR = 'svg[aria-label="Waveform for audio message"]';
+  const VOICE_PLAY_SELECTOR =
+    'div[role="button"][aria-label="Play"], div[role="button"][aria-label="Pause"]';
+  const voiceUrls = new WeakMap();
+  let pendingVoiceHost = null;
+  let activeCapture = null;
+
+  function isPlayButton(target) {
+    if (!target || target.nodeType !== 1) return null;
+    const button = target.closest(VOICE_PLAY_SELECTOR);
+    if (!button || !button.closest("main")) return null;
+    return button;
+  }
+
+  function findVoiceHostForPlay(playButton) {
+    let row = playButton.parentElement;
+    while (
+      row &&
+      row !== document.body &&
+      row !== document.documentElement &&
+      !row.querySelector(WAVEFORM_SELECTOR)
+    ) {
+      row = row.parentElement;
+    }
+    if (!row || row === document.body || row === document.documentElement) return null;
+    return row.parentElement || row;
+  }
+
+  function findVoiceHostForWaveform(waveform) {
+    let row = waveform.parentElement;
+    while (
+      row &&
+      row !== document.body &&
+      row !== document.documentElement &&
+      !row.querySelector(VOICE_PLAY_SELECTOR)
+    ) {
+      row = row.parentElement;
+    }
+    if (!row || row === document.body || row === document.documentElement) return null;
+    return row.parentElement || row;
+  }
+
+  function onDocumentClickCapture(event) {
+    const playButton = isPlayButton(event.target);
+    if (!playButton) return;
+    const host = findVoiceHostForPlay(playButton);
+    if (host) pendingVoiceHost = { host, at: Date.now() };
+  }
+
+  function installMediaHook() {
+    const proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+    if (!proto || typeof proto.play !== "function" || proto.play.__imVoiceHooked) return;
+    const originalPlay = proto.play;
+    function hookedPlay() {
+      let src = "";
+      try {
+        src = this.currentSrc || this.src || "";
+      } catch (_err) {
+        src = "";
+      }
+      try {
+        if (src && /^https?:\/\//i.test(src)) {
+          if (activeCapture && !activeCapture.settled) {
+            const capture = activeCapture;
+            pendingVoiceHost = null;
+            capture.complete(src);
+            const element = this;
+            const wasMuted = element.muted;
+            element.muted = true;
+            const result = originalPlay.apply(this, arguments);
+            setTimeout(() => {
+              try {
+                element.pause();
+              } catch (_err) {
+                // ignore pause failures
+              }
+              try {
+                element.muted = wasMuted;
+              } catch (_err) {
+                // ignore mute restore failures
+              }
+            }, 80);
+            return result;
+          }
+          if (pendingVoiceHost && Date.now() - pendingVoiceHost.at < 1500) {
+            voiceUrls.set(pendingVoiceHost.host, src);
+            pendingVoiceHost = null;
+          }
+        }
+      } catch (_err) {
+        // ignore capture failures and let playback continue normally
+      }
+      return originalPlay.apply(this, arguments);
+    }
+    hookedPlay.__imVoiceHooked = true;
+    try {
+      proto.play = hookedPlay;
+    } catch (_err) {
+      // ignore hook failures
+    }
+  }
+
+  function captureVoiceUrl(host) {
+    const cached = voiceUrls.get(host);
+    if (cached) return Promise.resolve(cached);
+    return new Promise((resolve, reject) => {
+      const playButton = host.querySelector(
+        'div[role="button"][aria-label="Play"]'
+      );
+      if (!playButton) {
+        reject(new Error("Could not read this voice note's audio."));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (activeCapture === capture) activeCapture = null;
+        if (!capture.settled) {
+          capture.settled = true;
+          reject(new Error("Could not read this voice note's audio."));
+        }
+      }, 2500);
+      const capture = {
+        host,
+        settled: false,
+        complete(url) {
+          if (capture.settled) return;
+          capture.settled = true;
+          clearTimeout(timer);
+          if (activeCapture === capture) activeCapture = null;
+          voiceUrls.set(host, url);
+          resolve(url);
+        },
+      };
+      activeCapture = capture;
+      pendingVoiceHost = { host, at: Date.now() };
+      try {
+        playButton.click();
+      } catch (_err) {
+        clearTimeout(timer);
+        if (activeCapture === capture) activeCapture = null;
+        capture.settled = true;
+        reject(new Error("Could not read this voice note's audio."));
+      }
+    });
+  }
+
+  installMediaHook();
+  document.addEventListener("click", onDocumentClickCapture, true);
+
   function invoke(cmd, args) {
     const tauri = globalThis.__TAURI__;
     if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
@@ -59,8 +207,11 @@
     return String(Date.now()) + "-" + Math.random().toString(36).slice(2);
   }
 
-  async function readAudioAsPcm(audio) {
-    const src = audio.currentSrc || audio.src;
+  async function readAudioAsPcm(audioOrUrl) {
+    const src =
+      typeof audioOrUrl === "string"
+        ? audioOrUrl
+        : audioOrUrl && (audioOrUrl.currentSrc || audioOrUrl.src);
     if (!src) throw new Error("Audio source not found.");
     let buffer;
     try {
@@ -139,7 +290,7 @@
     return globalThis.__imVoiceCore.float32ToPcmBase64(rendered.getChannelData(0));
   }
 
-  async function onTranscribe(audio, button, panel, statusEl, textEl) {
+  async function onTranscribe(getAudioUrl, button, panel, statusEl, textEl) {
     if (textEl.dataset.done === "1") {
       panel.hidden = !panel.hidden;
       return;
@@ -162,7 +313,8 @@
 
     try {
       await ensureProgressListener();
-      const pcmBase64 = await readAudioAsPcm(audio);
+      const audioUrl = await getAudioUrl();
+      const pcmBase64 = await readAudioAsPcm(audioUrl);
       statusEl.textContent = "Transcribing…";
       const result = await invoke("transcribe_audio", { requestId, pcmBase64 });
       const text = result && result.text ? String(result.text) : "";
@@ -191,6 +343,51 @@
     }
   }
 
+  function hasVoiceTools(host) {
+    return Array.from(host.children).some(
+      (child) =>
+        child.nodeType === 1 &&
+        child.classList &&
+        child.classList.contains("im-voice-tools")
+    );
+  }
+
+  function addVoiceTools(host, getAudioUrl) {
+    if (!host || hasVoiceTools(host)) return;
+
+    const tools = document.createElement("div");
+    tools.className = "im-voice-tools";
+    tools.dataset.imUi = "1";
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "im-transcribe-btn";
+    button.textContent = "Transcribe";
+
+    const panel = document.createElement("div");
+    panel.className = "im-transcript-panel";
+    panel.dataset.imUi = "1";
+    panel.hidden = true;
+
+    const statusEl = document.createElement("div");
+    statusEl.className = "im-transcript-status";
+
+    const textEl = document.createElement("div");
+    textEl.className = "im-transcript-text";
+    textEl.dir = "auto";
+    textEl.hidden = true;
+
+    panel.appendChild(statusEl);
+    panel.appendChild(textEl);
+    button.addEventListener("click", () => {
+      onTranscribe(getAudioUrl, button, panel, statusEl, textEl);
+    });
+
+    tools.appendChild(button);
+    tools.appendChild(panel);
+    host.appendChild(tools);
+  }
+
   function scanVoiceNotes() {
     document.querySelectorAll("main audio").forEach((audio) => {
       if (audio.dataset.imAudio === "1") return;
@@ -199,38 +396,14 @@
         audio.closest('[role="row"], [role="listitem"]') || audio.parentElement;
       if (!host) return;
       audio.dataset.imAudio = "1";
+      addVoiceTools(host, () => audio.currentSrc || audio.src);
+    });
 
-      const tools = document.createElement("div");
-      tools.className = "im-voice-tools";
-      tools.dataset.imUi = "1";
-
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "im-transcribe-btn";
-      button.textContent = "Transcribe";
-
-      const panel = document.createElement("div");
-      panel.className = "im-transcript-panel";
-      panel.dataset.imUi = "1";
-      panel.hidden = true;
-
-      const statusEl = document.createElement("div");
-      statusEl.className = "im-transcript-status";
-
-      const textEl = document.createElement("div");
-      textEl.className = "im-transcript-text";
-      textEl.dir = "auto";
-      textEl.hidden = true;
-
-      panel.appendChild(statusEl);
-      panel.appendChild(textEl);
-      button.addEventListener("click", () => {
-        onTranscribe(audio, button, panel, statusEl, textEl);
-      });
-
-      tools.appendChild(button);
-      tools.appendChild(panel);
-      host.appendChild(tools);
+    document.querySelectorAll("main " + WAVEFORM_SELECTOR).forEach((waveform) => {
+      if (waveform.closest("[data-im-ui]")) return;
+      const host = findVoiceHostForWaveform(waveform);
+      if (!host) return;
+      addVoiceTools(host, () => captureVoiceUrl(host));
     });
   }
 
