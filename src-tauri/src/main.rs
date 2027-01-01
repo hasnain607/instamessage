@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod badge;
 mod models;
 mod transcribe;
 mod tts;
+mod unread;
 
 use std::sync::Mutex;
 
@@ -75,9 +77,30 @@ fn reload_main(app: &AppHandle) {
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        let was_hidden = !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        // On X11 the first focus request can land before the window is mapped.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        if was_hidden {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.set_focus();
+                    }
+                });
+            });
+        }
     }
 }
 
@@ -96,6 +119,7 @@ fn toggle_main(app: &AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(ZoomState(Mutex::new(ZOOM)))
+        .manage(unread::UnreadState(Mutex::new(0)))
         // must be registered first
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -108,7 +132,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             transcribe::transcribe_audio,
             tts::tts_speak,
-            tts::tts_stop
+            tts::tts_stop,
+            unread::set_unread_count
         ])
         .setup(|app| {
             let _ = app.autolaunch().enable();
@@ -132,7 +157,11 @@ fn main() {
                 "\n",
                 include_str!("voice-core.js"),
                 "\n",
-                include_str!("voice.js")
+                include_str!("voice.js"),
+                "\n",
+                include_str!("unread-core.js"),
+                "\n",
+                include_str!("unread.js")
             ))
             .on_navigation(move |url| {
                 if is_allowed(url) {
@@ -167,7 +196,7 @@ fn main() {
                 ],
             )?;
 
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -187,7 +216,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        toggle_main(tray.app_handle());
+                        show_main(tray.app_handle());
                     }
                 })
                 .build(app)?;
